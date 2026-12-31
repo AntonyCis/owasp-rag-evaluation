@@ -21,8 +21,9 @@ __pycache__/
 # Jupyter
 .ipynb_checkpoints/
 
-# Índices y bases vectoriales generados
-# (se reconstruyen desde el corpus; no los versionamos)
+# Corpus HTML descargado e índices vectoriales generados
+# (se reconstruyen desde la fuente / corpus; no los versionamos)
+data/raw/
 data/index/
 chroma_db/
 faiss_index/

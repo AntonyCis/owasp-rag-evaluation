@@ -16,6 +16,20 @@ El objetivo no es solo construir un chatbot, sino **medir** si las respuestas so
 
 **Demo en línea:** https://huggingface.co/spaces/Antociss11/owasp-rag
 
+## Arquitectura
+
+```mermaid
+flowchart LR
+    A["OWASP Top 10 2025<br/>(HTML oficial)"] --> B["Ingesta y troceado<br/>src/ingest.py"]
+    B --> C["data/chunks.jsonl<br/>(217 fragmentos)"]
+    C --> D["Embeddings + ChromaDB<br/>src/index.py"]
+    Q["Pregunta del usuario"] --> E["Recuperación top-3<br/>+ filtro por categoría"]
+    D --> E
+    E --> F["Generación LLM<br/>Ollama / Groq (app.py)"]
+    E --> G["Evaluación de recuperación<br/>src/evaluar.py"]
+    F --> H["Evaluación de fidelidad<br/>src/fidelidad.py + manual"]
+```
+
 ## Corpus
 
 - **Fuente:** OWASP Top 10 2025 (https://top10.owasp.org/2025/)
@@ -44,7 +58,7 @@ Medición sobre el dataset v3 (25 preguntas) y el corpus de OWASP Top 10 2025 (2
 
 | Métrica | Resultado |
 |---|---|
-| Recall@3 categoría | 22/25 (84%) |
+| Recall@3 categoría | 22/25 (88%) |
 | Recall@3 sección flexible | 20/25 (80%) |
 | Recall@3 sección estricta | 14/25 (56%) |
 
@@ -77,6 +91,22 @@ Cuando la pregunta nombra una categoría (por ejemplo, "A01:2025"), la búsqueda
 - **Efecto medido:** la recuperación por categoría se mantuvo (22/25), la flexible también (20/25), y la estricta subió de 14/25 a 15/25. La mejora está en q001, donde el primer resultado pasó a ser la sección correcta de A01.
 - **Límite:** el filtro solo se activa cuando la pregunta contiene el código de categoría. Para preguntas sin código, la búsqueda sigue siendo general y puede traer fragmentos de otras categorías (por ejemplo, la pregunta sobre deserialización insegura recupera A02 y A05 junto a A08).
 - **Hallazgo:** el filtro corrige la recuperación, pero no la fidelidad. Con el modelo local, una pregunta bien recuperada puede seguir obteniendo una respuesta imprecisa.
+
+### Ablación de estrategias de recuperación
+
+Se ejecutó `scripts/ablacion_recuperacion.py` sobre las 25 preguntas de `eval/questions.jsonl` (`k=3`), incorporando **MRR@3** (Mean Reciprocal Rank) para medir también en qué posición aparece la categoría correcta:
+
+| Estrategia | Recall@3 cat | Recall@3 sec flex | Recall@3 sec est | MRR@3 cat |
+|---|---|---|---|---|
+| Denso (sin filtro) | 22/25 (88%) | 20/25 (80%) | 14/25 (56%) | 0.693 |
+| Denso + filtro categoría | 22/25 (88%) | 20/25 (80%) | 15/25 (60%) | 0.753 |
+| BM25 (léxico) | 13/25 (52%) | 9/25 (36%) | 7/25 (28%) | 0.333 |
+| Híbrido RRF (denso+filtro + BM25) | 18/25 (72%) | 18/25 (72%) | 13/25 (52%) | 0.653 |
+
+**Conclusiones:**
+
+- El filtro por categoría no solo sube la métrica estricta de 14/25 a 15/25, también eleva **MRR@3 de 0.693 a 0.753** (+0.060).
+- **BM25 e híbrido RRF empeoran el resultado** porque la consulta está en español y el corpus en inglés: el léxico solo coincide en códigos o términos compartidos (como `A01`, `SQL` o `CI/CD`) e introduce ruido en la fusión RRF. Por eso se mantiene la búsqueda densa multilingüe con filtro por categoría.
 
 ## Evaluación de fidelidad de respuestas
 
@@ -136,12 +166,50 @@ El AUC mide cuánto separa la similitud automática a las respuestas fieles de l
 
 La mejora de v2 a v3 se debe a la corrección del dataset, no a un cambio en el sistema.
 
+## Cómo reproducir localmente
+
+- `requirements-dev.txt`: dependencias adicionales para ingesta, evaluación y tests (`beautifulsoup4`, `scikit-learn`, `pytest`, `ruff`).
+- `.env.example`: plantilla de variables de entorno (`PROVEEDOR_LLM`, `OLLAMA_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`).
+- La evaluación de Groq reportada arriba se ejecutó con `GROQ_MODEL=openai/gpt-oss-20b`; si no se define esa variable, [app.py](app.py) y [scripts/evaluar_groq.py](scripts/evaluar_groq.py) usan `llama-3.1-8b-instant` por defecto.
+
+```bash
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Linux/macOS: source .venv/bin/activate
+
+pip install -r requirements.txt -r requirements-dev.txt
+
+# 1. Reconstruir el índice vectorial desde data/chunks.jsonl
+python src/index.py
+
+# 2. Evaluar recuperación (Recall@3 y MRR@3) y ablación
+python src/evaluar.py
+python scripts/ablacion_recuperacion.py
+
+# 3. Ejecutar pruebas unitarias y lint
+pytest -v
+ruff check app.py src tests scripts/ablacion_recuperacion.py
+
+# 4. Ejecutar la demo local (usa Ollama por defecto; o configura PROVEEDOR_LLM=groq y GROQ_API_KEY)
+python app.py
+```
+
+Para re-ejecutar la evaluación de generación con Groq:
+
+```bash
+# Definir GROQ_API_KEY y opcionalmente GROQ_MODEL=openai/gpt-oss-20b
+python scripts/evaluar_groq.py
+python scripts/comparar_groq.py
+```
+
 ## Estructura del proyecto
 
 ```
 owasp-rag-evaluation/
 ├── app.py                # Interfaz Gradio (demo en Hugging Face Spaces)
 ├── requirements.txt      # Dependencias de la demo
+├── requirements-dev.txt  # Dependencias de ingesta, evaluación y tests
+├── .env.example          # Variables de entorno de ejemplo
 ├── data/
 │   ├── raw/              # HTML descargado de OWASP (ignorado en Git)
 │   ├── chunks.jsonl      # Fragmentos del corpus
@@ -162,8 +230,12 @@ owasp-rag-evaluation/
 │   ├── evaluar_groq.py         # Genera respuestas con Groq
 │   ├── etiquetar_fidelidad.py  # Etiquetado manual de respuestas
 │   ├── comparar_fidelidad.py   # AUC de qwen
-│   └── comparar_groq.py        # AUC de Groq
-└── diagnosticos/         # Pruebas que sustentan las decisiones del README
+│   ├── comparar_groq.py        # AUC de Groq
+│   └── ablacion_recuperacion.py # Comparación denso, filtro, BM25 e híbrido RRF
+├── tests/
+│   └── test_core.py            # Pruebas unitarias rápidas (sin GPU ni API)
+├── .github/workflows/ci.yml    # CI con ruff + pytest
+└── diagnosticos/               # Pruebas que sustentan las decisiones del README
 ```
 
 Los scripts de `scripts/` y `diagnosticos/` se ejecutan desde la raíz del proyecto, por ejemplo `python scripts\evaluar_groq.py`.

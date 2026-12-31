@@ -5,13 +5,16 @@ from pathlib import Path
 import chromadb
 from sentence_transformers import SentenceTransformer
 
-CHUNKS = Path("data/chunks.jsonl")
-INDEX_DIR = Path("data/index")
+ROOT = Path(__file__).resolve().parent.parent
+CHUNKS = ROOT / "data" / "chunks.jsonl"
+INDEX_DIR = ROOT / "data" / "index"
 COLECCION = "owasp_2025"
 MODELO = "paraphrase-multilingual-MiniLM-L12-v2"
 PATRON_CATEGORIA = re.compile(r"\bA(0[1-9]|10)\b")
 
 _modelo = None
+_cliente = None
+_coleccion = None
 
 
 def cargar_modelo() -> SentenceTransformer:
@@ -22,12 +25,23 @@ def cargar_modelo() -> SentenceTransformer:
     return _modelo
 
 
+def cargar_coleccion():
+    """Reutiliza el cliente y la colección de ChromaDB durante el proceso."""
+    global _cliente, _coleccion
+    if _cliente is None:
+        _cliente = chromadb.PersistentClient(path=str(INDEX_DIR))
+    if _coleccion is None:
+        _coleccion = _cliente.get_collection(COLECCION)
+    return _coleccion
+
+
 def cargar_chunks() -> list[dict]:
     with CHUNKS.open(encoding="utf-8") as f:
         return [json.loads(linea) for linea in f]
 
 
 def construir_indice() -> None:
+    global _cliente, _coleccion
     chunks = cargar_chunks()
     modelo = cargar_modelo()
 
@@ -35,9 +49,11 @@ def construir_indice() -> None:
     # Reconstruimos la colección desde cero para que el índice siempre refleje el corpus
     try:
         cliente.delete_collection(COLECCION)
-    except Exception:
+    except chromadb.errors.NotFoundError:
         pass
     coleccion = cliente.create_collection(COLECCION, metadata={"hnsw:space": "cosine"})
+    _cliente = cliente
+    _coleccion = coleccion
 
     textos = [c["texto"] for c in chunks]
     embeddings = modelo.encode(textos, show_progress_bar=True).tolist()
@@ -58,13 +74,12 @@ def construir_indice() -> None:
     print(f"Indice creado: {coleccion.count()} fragmentos en {INDEX_DIR}")
 
 
-def buscar(pregunta: str, k: int = 3) -> list[dict]:
+def buscar(pregunta: str, k: int = 3, usar_filtro: bool = True) -> list[dict]:
     modelo = cargar_modelo()
-    cliente = chromadb.PersistentClient(path=str(INDEX_DIR))
-    coleccion = cliente.get_collection(COLECCION)
+    coleccion = cargar_coleccion()
 
     vector = modelo.encode(pregunta).tolist()
-    m = PATRON_CATEGORIA.search(pregunta)
+    m = PATRON_CATEGORIA.search(pregunta) if usar_filtro else None
 
     resultados = []
     if m:
